@@ -11,6 +11,7 @@ namespace CatCursor
     {
         private readonly AppSettings _settings;
         private readonly AudioEngine _audio;
+        private readonly CompanionManager _companion;
         private readonly GlobalInputHook _hook;
         private readonly SystemCursorManager _cursorMgr;
         private readonly CatController _controller;
@@ -32,6 +33,15 @@ namespace CatCursor
             _audio.Volume = _settings.Volume / 100f;
             _audio.CoatPitchRate = _settings.CreateActiveCoat().PitchRate;
 
+            _companion = new CompanionManager(_settings);
+            _companion.SpeechTriggered += delegate(string txt, bool playMeow)
+            {
+                if (playMeow && !_settings.Paused)
+                {
+                    _audio.PlayEvent(CatSoundEvent.MeowSoft);
+                }
+            };
+
             _cursorMgr = new SystemCursorManager();
             _controller = new CatController();
             _controller.Scale = _settings.Scale;
@@ -46,24 +56,40 @@ namespace CatCursor
                 _controller.Initialize(startPt.X, startPt.Y);
             }
 
-            _overlay = new OverlayForm(_controller, _settings);
+            _overlay = new OverlayForm(_controller, _settings, _companion);
             _overlay.HotkeyPauseTriggered += TogglePaused;
             _overlay.HotkeyMeowTriggered += TriggerQuickMeow;
 
             // Global mouse & keyboard hooks
             _hook = new GlobalInputHook();
-            _hook.LeftDown += delegate(int x, int y) { if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnLeftDown(x, y); };
+            _hook.LeftDown += delegate(int x, int y)
+            {
+                _companion.NotifyUserActivity(true);
+                if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnLeftDown(x, y);
+            };
             _hook.LeftUp += delegate(int x, int y) { if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnLeftUp(x, y); };
-            _hook.RightDown += delegate(int x, int y) { if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnRightDown(x, y); };
-            _hook.MiddleDown += delegate(int x, int y) { if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnMiddleDown(x, y); };
-            _hook.MouseWheel += delegate(int d) { if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnScroll(d); };
+            _hook.RightDown += delegate(int x, int y)
+            {
+                _companion.NotifyUserActivity(true);
+                if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnRightDown(x, y);
+            };
+            _hook.MiddleDown += delegate(int x, int y)
+            {
+                _companion.NotifyUserActivity(true);
+                if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnMiddleDown(x, y);
+            };
+            _hook.MouseWheel += delegate(int d)
+            {
+                _companion.NotifyUserActivity(false);
+                if (!_settings.Paused && !_overlay.SuppressedByPlayground) _controller.OnScroll(d);
+            };
             _hook.VolumeKeyPressed += OnVolumeKeyPressed;
             _hook.KeyDown += OnGlobalKeyDown;
             _hook.KeyUp += OnGlobalKeyUp;
             _hook.Install();
 
-            // Settings, Playground & Sprite Sheet UI window
-            _settingsForm = new SettingsForm(_settings, _audio);
+            // Settings, Cat Care/Shop, Playground & Sprite Sheet UI window
+            _settingsForm = new SettingsForm(_settings, _audio, _companion);
             _settingsForm.SettingsChanged += OnSettingsChanged;
             _settingsForm.PauseToggled += TogglePaused;
             _settingsForm.QuitRequested += ExitApplication;
@@ -80,10 +106,14 @@ namespace CatCursor
 
             // System Tray
             ContextMenuStrip menu = new ContextMenuStrip();
-            ToolStripMenuItem openItem = new ToolStripMenuItem("打开设置与游乐场 (Settings & Playground)");
+            ToolStripMenuItem openItem = new ToolStripMenuItem("打开设置与游乐场 (Settings)");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-            openItem.Click += delegate { ShowSettingsWindow(); };
+            openItem.Click += delegate { ShowSettingsWindow(0); };
             menu.Items.Add(openItem);
+
+            ToolStripMenuItem careItem = new ToolStripMenuItem("喂猫 / 铲屎 / 美容与商城 (Cat Care & Shop)");
+            careItem.Click += delegate { ShowSettingsWindow(1); };
+            menu.Items.Add(careItem);
 
             menu.Items.Add(new ToolStripSeparator());
 
@@ -207,6 +237,7 @@ namespace CatCursor
 
         private void OnGlobalKeyDown(uint vkCode)
         {
+            _companion.NotifyUserActivity(false);
             if (_settings.Paused || !_settings.EnableTypingDesk) return;
             if (_overlay.SuppressedByPlayground)
             {
@@ -260,7 +291,7 @@ namespace CatCursor
             _soundMenuItem.Checked = _settings.SoundEnabled;
             _trayIcon.Text = _settings.Paused
                 ? "Cat Cursor (已暂停 · 点击打开)"
-                : ("Cat Cursor - " + coat.DisplayNameCn + " (Ctrl+Alt+P 暂停)");
+                : string.Format("Cat Cursor · 亲密度 {0:0}% · 喵币 {1}", _settings.Intimacy, _settings.Coins);
 
             _settingsForm.RefreshFromSettings();
         }
@@ -286,6 +317,12 @@ namespace CatCursor
 
         private void ShowSettingsWindow()
         {
+            ShowSettingsWindow(-1);
+        }
+
+        private void ShowSettingsWindow(int tabIndex)
+        {
+            if (tabIndex >= 0) _settingsForm.OpenTab(tabIndex);
             if (!_settingsForm.Visible)
             {
                 _settingsForm.Show();

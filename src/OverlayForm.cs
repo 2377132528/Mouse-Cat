@@ -15,6 +15,7 @@ namespace CatCursor
         private const int HOTKEY_MEOW = 9002;
 
         private readonly CatController _controller;
+        private readonly CompanionManager _companion;
         private readonly CatSkeleton _skeleton = new CatSkeleton();
         private readonly Stopwatch _clock = new Stopwatch();
 
@@ -26,10 +27,12 @@ namespace CatCursor
         private AppSettings _settings;
         private CatCoat _coat;
         private Bitmap _surface;
-        private int _surfaceSize = 340;
+        private int _surfaceSize = 420;
         private double _lastSec;
         private double _lastTopmostSec;
         private bool _suppressedByPlayground;
+        private int _lastCursorX = int.MinValue;
+        private int _lastCursorY = int.MinValue;
 
         // Live screen-space check callback so Playground suppression NEVER gets stuck on missed MouseLeave!
         public Func<int, int, bool> IsInsidePlaygroundCheck;
@@ -43,10 +46,11 @@ namespace CatCursor
             get { return _suppressedByPlayground; }
         }
 
-        public OverlayForm(CatController controller, AppSettings settings)
+        public OverlayForm(CatController controller, AppSettings settings, CompanionManager companion)
         {
             _controller = controller;
             _settings = settings;
+            _companion = companion;
             _coat = settings.CreateActiveCoat();
 
             FormBorderStyle = FormBorderStyle.None;
@@ -133,8 +137,8 @@ namespace CatCursor
             _controller.AutoLoadingBusy = settings.AutoBusyLoading;
             _controller.EnableTypingDesk = settings.EnableTypingDesk;
 
-            // Generous surface size so the full 2.5D office desk, monitor, mug, and keyboard never clip!
-            int desired = Math.Max(380, (int)Math.Ceiling(290f * settings.Scale) + 140);
+            // Generous surface size so 2.5D office desk, keyboard, AND floating greeting bubbles never clip!
+            int desired = Math.Max(420, (int)Math.Ceiling(310f * settings.Scale) + 150);
             if (desired % 2 == 1) desired++;
             if (desired != _surfaceSize)
             {
@@ -184,6 +188,20 @@ namespace CatCursor
             // Read live OS cursor position directly in physical screen pixels every frame
             Win32Native.POINT pt;
             if (!Win32Native.GetCursorPos(out pt)) return;
+
+            // Detect real user mouse activity for time-of-day greetings & idle timer
+            if (_lastCursorX != int.MinValue)
+            {
+                int dx = pt.X - _lastCursorX;
+                int dy = pt.Y - _lastCursorY;
+                if (dx * dx + dy * dy > 16)
+                {
+                    if (_companion != null) _companion.NotifyUserActivity(false);
+                }
+            }
+            _lastCursorX = pt.X;
+            _lastCursorY = pt.Y;
+            if (_companion != null) _companion.Update(dt);
 
             // Real-time geometric Playground hit-test (never gets stuck when cursor exits Playground quickly!)
             bool inPlay = (IsInsidePlaygroundCheck != null) && IsInsidePlaygroundCheck(pt.X, pt.Y);
@@ -242,9 +260,16 @@ namespace CatCursor
                 }
 
                 // 3. Render 2.5D sticker cat (with live office computer desk & lit keyboard when typing!)
+                CatPose drawPose = _controller.CurrentPose;
+                bool hasGreetingBubble = (_companion != null && _companion.BubbleTimer > 0.01f && !string.IsNullOrEmpty(_companion.ActiveBubbleText));
+                if (hasGreetingBubble && drawPose.MeowBubble > 0.01f)
+                {
+                    drawPose = drawPose.Clone();
+                    drawPose.MeowBubble = 0f;
+                }
                 CatRenderer.Render(
                     g,
-                    _controller.CurrentPose,
+                    drawPose,
                     _skeleton,
                     _coat,
                     originX,
@@ -254,6 +279,20 @@ namespace CatCursor
                     _settings.ShowShadow,
                     false,
                     _controller.DeskState);
+
+                // 4. Render time-of-day greeting / idle companion / low-intimacy reminder bubble above cat!
+                if (hasGreetingBubble)
+                {
+                    float headSx, headSy, headD;
+                    MathUtil.Project(_skeleton.Head, _settings.Scale, originX, originY, out headSx, out headSy, out headD);
+                    CatRenderer.DrawGreetingBubble(
+                        g, headSx, headSy - 22f * _settings.Scale,
+                        _companion.ActiveBubbleText,
+                        _companion.BubbleTimer,
+                        _companion.BubbleMaxDuration,
+                        _settings.Scale,
+                        _surfaceSize);
+                }
             }
 
             Win32Native.UpdateLayeredBitmap(Handle, _surface, winX, winY);

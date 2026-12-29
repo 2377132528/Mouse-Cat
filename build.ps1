@@ -104,6 +104,8 @@ $srcFiles = @(
     'src\PlaygroundControl.cs',
     'src\SpriteSheetControl.cs',
     'src\SettingsForm.cs',
+    'src\CatCareControl.cs',
+    'src\CompanionManager.cs',
     'src\Program.cs'
 )
 

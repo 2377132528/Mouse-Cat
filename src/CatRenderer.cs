@@ -1540,6 +1540,77 @@ namespace CatCursor
             }
         }
 
+        // Floating warm greeting / care reminder speech bubble above the cat (supports multi-line Chinese text!)
+        public static void DrawGreetingBubble(
+            Graphics g, float anchorX, float anchorY, string text,
+            float remainingSec, float maxSec, float scale, float maxSurfaceW)
+        {
+            if (string.IsNullOrEmpty(text) || remainingSec <= 0.01f) return;
+
+            float elapsed = Math.Max(0f, maxSec - remainingSec);
+            float fadeIn = MathUtil.Clamp01(elapsed / 0.22f);
+            float fadeOut = MathUtil.Clamp01(remainingSec / 0.45f);
+            float env = Math.Min(fadeIn, fadeOut);
+            int alpha = (int)(248 * env);
+            if (alpha < 8) return;
+
+            float s = MathUtil.Clamp(scale, 0.85f, 1.45f);
+            float popOffset = (1f - MathUtil.EaseOutCubic(fadeIn)) * 10f * s;
+            float maxTextW = Math.Min(230f * s, Math.Max(140f, maxSurfaceW - 44f));
+
+            using (Font f = new Font("Microsoft YaHei UI", Math.Max(11f, 12.2f * s), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                SizeF measured = g.MeasureString(text, f, (int)Math.Ceiling(maxTextW));
+                float padX = 14f * s;
+                float padY = 9f * s;
+                float bw = Math.Max(78f * s, Math.Min(maxTextW + padX * 2f, measured.Width + padX * 2f));
+                float bh = Math.Max(30f * s, measured.Height + padY * 2f);
+
+                float bx = anchorX - bw * 0.5f;
+                if (maxSurfaceW > 40f)
+                {
+                    bx = MathUtil.Clamp(bx, 10f, Math.Max(10f, maxSurfaceW - bw - 10f));
+                }
+                float by = Math.Max(8f, anchorY - bh - 14f * s + popOffset);
+                RectangleF rect = new RectangleF(bx, by, bw, bh);
+
+                // Soft shadow beneath bubble
+                RectangleF shR = new RectangleF(rect.X, rect.Y + 2.5f * s, rect.Width, rect.Height);
+                using (GraphicsPath shp = CreateRoundedRect(shR, 14f * s))
+                using (SolidBrush shb = new SolidBrush(Color.FromArgb((int)(34 * env), 0, 0, 0)))
+                {
+                    g.FillPath(shb, shp);
+                }
+
+                // Two cute connector dots rising toward bubble
+                float dotX = MathUtil.Clamp(anchorX, rect.Left + 18f * s, rect.Right - 18f * s);
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(alpha, 250, 250, 248)))
+                using (Pen border = new Pen(Color.FromArgb(alpha, 233, 181, 58), Math.Max(1.5f, 1.8f * s)))
+                {
+                    float r1 = 2.4f * s;
+                    float r2 = 3.8f * s;
+                    g.FillEllipse(fill, dotX - r1, rect.Bottom + 7.5f * s - r1, r1 * 2f, r1 * 2f);
+                    g.DrawEllipse(border, dotX - r1, rect.Bottom + 7.5f * s - r1, r1 * 2f, r1 * 2f);
+                    g.FillEllipse(fill, dotX - r2, rect.Bottom + 2.2f * s - r2, r2 * 2f, r2 * 2f);
+                    g.DrawEllipse(border, dotX - r2, rect.Bottom + 2.2f * s - r2, r2 * 2f, r2 * 2f);
+
+                    using (GraphicsPath bp = CreateRoundedRect(rect, 14f * s))
+                    {
+                        g.FillPath(fill, bp);
+                        g.DrawPath(border, bp);
+                    }
+                }
+
+                // Crisp readable greeting text
+                RectangleF textRect = new RectangleF(rect.X + padX * 0.65f, rect.Y + padY * 0.45f, rect.Width - padX * 1.3f, rect.Height - padY * 0.9f);
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(alpha, 24, 24, 22)))
+                {
+                    g.DrawString(text, f, tb, textRect, sf);
+                }
+            }
+        }
+
         // Render interactive amber yarn ball (for Playground)
         public static void RenderYarnBall(Graphics g, float cx, float cy, float r, float angleRad, PointF[] tailPts)
         {

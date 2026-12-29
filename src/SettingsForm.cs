@@ -39,8 +39,20 @@ namespace CatCursor
         private float _lookY;
         private float _yaw = 2.42f;
         private int _hoverPill = -1;
+        private string _previewBubble = "";
+        private float _previewBubbleTimer = 0f;
+        private float _previewBubbleMax = 6.0f;
 
         public float DpiScale { get; set; }
+
+        public void ShowPreviewBubble(string text, float duration)
+        {
+            _previewBubble = text;
+            _previewBubbleTimer = duration;
+            _previewBubbleMax = duration;
+            TriggerClip(ClipId.PurrTurn);
+            _audio.PlayEvent(CatSoundEvent.MeowSoft);
+        }
 
         public HeroCatCanvas(AppSettings settings, AudioEngine audio, float dpiScale)
         {
@@ -178,6 +190,7 @@ namespace CatCursor
 
             ClipInfo info = CatAnimations.GetInfo(_clip);
             _clipTime += dt;
+            if (_previewBubbleTimer > 0f) _previewBubbleTimer = Math.Max(0f, _previewBubbleTimer - dt);
             if (_clip == ClipId.Typing)
             {
                 _demoDesk.Update(dt);
@@ -251,6 +264,7 @@ namespace CatCursor
             ClipInfo info = CatAnimations.GetInfo(_clip);
             float u = MathUtil.Clamp01(_clipTime / info.Duration);
             CatPose pose = CatAnimations.Evaluate(_clip, u, _yaw, (float)_clock.Elapsed.TotalSeconds, true, 1f);
+            if (_previewBubbleTimer > 0.01f) pose.MeowBubble = 0f;
             if (_clip == ClipId.Typing)
             {
                 CatAnimations.ApplyTypingPaws(
@@ -269,6 +283,12 @@ namespace CatCursor
                 ? (1.72f * d)
                 : MathUtil.Clamp(2.20f * d * (0.76f + 0.24f * _settings.Scale), 1.85f * d, 3.0f * d);
             CatRenderer.Render(g, pose, _skel, _coat, cx, cy + 10f * d, previewScale, _settings.ShowStickerOutline, _settings.ShowShadow, false, _clip == ClipId.Typing ? _demoDesk : null);
+
+            // Live greeting preview bubble above Hero Cat!
+            if (_previewBubbleTimer > 0.01f && !string.IsNullOrEmpty(_previewBubble))
+            {
+                CatRenderer.DrawGreetingBubble(g, cx, cy - 84f * d, _previewBubble, _previewBubbleTimer, _previewBubbleMax, d, Width);
+            }
 
             // Interactive hint directly above pills
             LayoutPills();
@@ -316,11 +336,20 @@ namespace CatCursor
         }
     }
 
-    // Modern borderless seamless-gradient Settings, Playground & Sprite Sheet Window
+    internal sealed class BufferedOwnerBoxWrap : Panel
+    {
+        public BufferedOwnerBoxWrap()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+    }
+
+    // Modern borderless seamless-gradient Settings, Cat Care/Shop, Playground & Sprite Sheet Window
     public class SettingsForm : Form
     {
         private readonly AppSettings _settings;
         private readonly AudioEngine _audio;
+        private readonly CompanionManager _companion;
         private readonly float _dpi;
 
         // Custom seamless borderless header
@@ -338,10 +367,14 @@ namespace CatCursor
         private Panel _homePage;
         private RoundedCardPanel _settingsCard;
         private HeroCatCanvas _heroCanvas;
+        private CatCareControl _carePage;
         private PlaygroundControl _playPage;
         private SpriteSheetControl _sheetPage;
 
         // Modern Home Settings controls
+        private Panel _ownerWrap;
+        private TextBox _ownerBox;
+        private ModernPillButton _previewGreetBtn;
         private readonly Dictionary<CoatId, PictureBox> _coatButtons = new Dictionary<CoatId, PictureBox>();
         private readonly ToolTip _toolTip = new ToolTip();
         private ModernPillButton _customFurBtn;
@@ -353,6 +386,7 @@ namespace CatCursor
         private ModernPillButton _testMeowBtn;
         private ModernSlider _volSlider;
         private Label _volValLabel;
+        private ModernToggleRow _greetingsToggle;
         private ModernToggleRow _outlineToggle;
         private ModernToggleRow _shadowToggle;
         private ModernToggleRow _busyToggle;
@@ -370,10 +404,11 @@ namespace CatCursor
         public event Action PauseToggled;
         public event Action QuitRequested;
 
-        public SettingsForm(AppSettings settings, AudioEngine audio)
+        public SettingsForm(AppSettings settings, AudioEngine audio, CompanionManager companion)
         {
             _settings = settings;
             _audio = audio;
+            _companion = companion;
 
             AutoScaleMode = AutoScaleMode.None;
             using (Graphics g = CreateGraphics())
@@ -441,12 +476,17 @@ namespace CatCursor
         // Real-time screen-space hit-test used by OverlayForm so overlay NEVER sticks suppressed!
         public bool IsScreenPointInActivePlayground(int screenX, int screenY)
         {
-            if (!Visible || WindowState == FormWindowState.Minimized || _activeTab != 1 || _playPage == null || !_playPage.Visible)
+            if (!Visible || WindowState == FormWindowState.Minimized || _activeTab != 2 || _playPage == null || !_playPage.Visible)
             {
                 return false;
             }
             Rectangle screenRect = _playPage.RectangleToScreen(_playPage.ClientRectangle);
             return screenRect.Contains(screenX, screenY);
+        }
+
+        public void OpenTab(int index)
+        {
+            SwitchTab(index);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -578,13 +618,13 @@ namespace CatCursor
                 }
             };
 
-            // Center modern segmented navigation tabs
+            // Center modern segmented navigation tabs (4 crisp tabs)
             _navTabs = new ModernSegmentedControl
             {
                 DpiScale = _dpi,
-                FontPx = 12.5f,
-                Items = new string[] { "设置", "游乐场", "动作图鉴" },
-                Size = new Size(S(288), S(38))
+                FontPx = 12.2f,
+                Items = new string[] { "设置", "养猫与商城", "游乐场", "动作图鉴" },
+                Size = new Size(S(366), S(38))
             };
             _navTabs.SelectedIndexChanged += delegate(int idx) { SwitchTab(idx); };
 
@@ -651,6 +691,11 @@ namespace CatCursor
 
             BuildHomePage();
 
+            _carePage = new CatCareControl(_settings, _audio, _companion, _dpi);
+            _carePage.Dock = DockStyle.Fill;
+            _carePage.Visible = false;
+            _carePage.StateMutated += delegate { RaiseSettingsChanged(); };
+
             _playPage = new PlaygroundControl(_settings, _audio, _dpi);
             _playPage.Dock = DockStyle.Fill;
             _playPage.Visible = false;
@@ -661,6 +706,7 @@ namespace CatCursor
             _sheetPage.Visible = false;
 
             _contentHost.Controls.Add(_homePage);
+            _contentHost.Controls.Add(_carePage);
             _contentHost.Controls.Add(_playPage);
             _contentHost.Controls.Add(_sheetPage);
         }
@@ -680,16 +726,79 @@ namespace CatCursor
             // Elevated rounded left settings card (#FAFAF8)
             _settingsCard = new RoundedCardPanel { DpiScale = _dpi };
 
-            int padX = S(26);
-            int cardInnerW = S(426);
-            int y = S(22);
+            int padX = S(24);
+            int cardInnerW = S(430);
+            int y = S(16);
+
+            // 0. Owner Name + Greeting Preview
+            _settingsCard.Controls.Add(MakeSectionTitle("主人称呼", "问候与互动时对你的称呼", padX, y));
+            y += S(22);
+
+            int ownerW = cardInnerW - S(116);
+            _ownerWrap = new BufferedOwnerBoxWrap
+            {
+                Location = new Point(padX, y),
+                Size = new Size(ownerW, S(32)),
+                BackColor = Color.Transparent
+            };
+            _ownerWrap.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                CatRenderer.ConfigureGraphics(g);
+                g.Clear(UiTheme.CardBg);
+                RectangleF rr = new RectangleF(1f, 1f, _ownerWrap.Width - 2f, _ownerWrap.Height - 2f);
+                using (GraphicsPath gp = CatRenderer.CreateRoundedRect(rr, S(10)))
+                using (SolidBrush fb = new SolidBrush(Color.FromArgb(242, 241, 236)))
+                using (Pen bp = new Pen(UiTheme.CardBorder, Math.Max(1f, _dpi)))
+                {
+                    g.FillPath(fb, gp);
+                    g.DrawPath(bp, gp);
+                }
+            };
+            _ownerBox = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.FromArgb(242, 241, 236),
+                ForeColor = UiTheme.Ink,
+                Font = UiTheme.MakeFont(12.5f, _dpi, FontStyle.Bold),
+                MaxLength = 16,
+                Location = new Point(S(12), S(7)),
+                Size = new Size(ownerW - S(24), S(18))
+            };
+            _ownerBox.TextChanged += delegate
+            {
+                if (_updatingUi) return;
+                string txt = (_ownerBox.Text ?? "").Trim();
+                _settings.OwnerName = txt.Length > 0 ? txt : "铲屎官";
+                _settings.Save();
+                if (_carePage != null) _carePage.Invalidate();
+            };
+            _ownerWrap.Controls.Add(_ownerBox);
+
+            _previewGreetBtn = new ModernPillButton
+            {
+                DpiScale = _dpi,
+                FontPx = 11.5f,
+                Variant = PillStyle.Amber,
+                Text = "测试问候",
+                Location = new Point(padX + ownerW + S(10), y + S(1)),
+                Size = new Size(S(106), S(30))
+            };
+            _previewGreetBtn.Click += delegate
+            {
+                string msg = _companion.PreviewCurrentTimeGreeting();
+                _heroCanvas.ShowPreviewBubble(msg, 6.0f);
+            };
+            _settingsCard.Controls.Add(_ownerWrap);
+            _settingsCard.Controls.Add(_previewGreetBtn);
+            y += S(42);
 
             // 1. Coat Picker
             _settingsCard.Controls.Add(MakeSectionTitle("选择猫咪毛色", "Coat & Color", padX, y));
-            y += S(26);
+            y += S(22);
 
             CoatId[] coatOrder = new CoatId[] { CoatId.Black, CoatId.Orange, CoatId.Tuxedo, CoatId.White, CoatId.GreyTabby, CoatId.Calico, CoatId.Custom };
-            int circleSz = S(50);
+            int circleSz = S(46);
             int circleGap = (cardInnerW - circleSz * coatOrder.Length) / (coatOrder.Length - 1);
             for (int i = 0; i < coatOrder.Length; i++)
             {
@@ -708,17 +817,17 @@ namespace CatCursor
                 _coatButtons[cid] = pb;
                 _settingsCard.Controls.Add(pb);
             }
-            y += circleSz + S(10);
+            y += circleSz + S(8);
 
             _customFurBtn = new ModernPillButton
             {
                 DpiScale = _dpi,
-                FontPx = 11.5f,
+                FontPx = 11f,
                 Bold = false,
                 Variant = PillStyle.Surface,
                 Text = "自定义毛色",
                 Location = new Point(padX, y),
-                Size = new Size(S(118), S(30))
+                Size = new Size(S(112), S(27))
             };
             _customFurBtn.Click += delegate
             {
@@ -736,12 +845,12 @@ namespace CatCursor
             _customEyeBtn = new ModernPillButton
             {
                 DpiScale = _dpi,
-                FontPx = 11.5f,
+                FontPx = 11f,
                 Bold = false,
                 Variant = PillStyle.Surface,
                 Text = "自定义眼色",
-                Location = new Point(padX + S(128), y),
-                Size = new Size(S(118), S(30))
+                Location = new Point(padX + S(120), y),
+                Size = new Size(S(112), S(27))
             };
             _customEyeBtn.Click += delegate
             {
@@ -757,13 +866,13 @@ namespace CatCursor
             };
             _settingsCard.Controls.Add(_customFurBtn);
             _settingsCard.Controls.Add(_customEyeBtn);
-            y += S(44);
+            y += S(35);
 
             // 2. Size Slider
             _settingsCard.Controls.Add(MakeSectionTitle("猫咪大小缩放", "Size", padX, y));
             _sizeValLabel = MakeValueReadout("100%", padX + cardInnerW - S(64), y);
             _settingsCard.Controls.Add(_sizeValLabel);
-            y += S(24);
+            y += S(20);
 
             _sizeSlider = new ModernSlider
             {
@@ -772,7 +881,7 @@ namespace CatCursor
                 Maximum = 200,
                 Value = 100,
                 Location = new Point(padX - S(4), y),
-                Size = new Size(cardInnerW + S(8), S(28))
+                Size = new Size(cardInnerW + S(8), S(24))
             };
             _sizeSlider.ValueChanged += delegate(int val)
             {
@@ -781,20 +890,20 @@ namespace CatCursor
                 RaiseSettingsChanged();
             };
             _settingsCard.Controls.Add(_sizeSlider);
-            y += S(40);
+            y += S(31);
 
             // 3. System Cursor Mode
             _settingsCard.Controls.Add(MakeSectionTitle("系统指针模式", "退出或暂停自动恢复", padX, y));
-            y += S(26);
+            y += S(22);
 
             _cursorModeSeg = new ModernSegmentedControl
             {
                 DpiScale = _dpi,
-                FontPx = 12f,
+                FontPx = 11.8f,
                 UseAmberHighlight = true,
                 Items = new string[] { "微光圆点", "隐藏指针", "保留箭头" },
                 Location = new Point(padX, y),
-                Size = new Size(cardInnerW, S(36))
+                Size = new Size(cardInnerW, S(33))
             };
             _cursorModeSeg.SelectedIndexChanged += delegate(int idx)
             {
@@ -803,20 +912,20 @@ namespace CatCursor
                 RaiseSettingsChanged();
             };
             _settingsCard.Controls.Add(_cursorModeSeg);
-            y += S(50);
+            y += S(41);
 
             // 4. Sound & Volume
             _settingsCard.Controls.Add(MakeSectionTitle("猫咪音效与音量", "Sounds", padX, y));
             _volValLabel = MakeValueReadout("55%", padX + cardInnerW - S(64), y);
             _settingsCard.Controls.Add(_volValLabel);
-            y += S(26);
+            y += S(21);
 
             _soundToggle = new ModernToggleRow
             {
                 DpiScale = _dpi,
                 Title = "启用拟真猫咪音效",
                 Location = new Point(padX - S(6), y),
-                Size = new Size(S(296), S(32))
+                Size = new Size(S(298), S(28))
             };
             _soundToggle.CheckedChanged += delegate(bool chk)
             {
@@ -828,11 +937,11 @@ namespace CatCursor
             _testMeowBtn = new ModernPillButton
             {
                 DpiScale = _dpi,
-                FontPx = 12f,
+                FontPx = 11.5f,
                 Variant = PillStyle.Amber,
                 Text = "试听喵一声",
-                Location = new Point(padX + cardInnerW - S(116), y + S(1)),
-                Size = new Size(S(116), S(30))
+                Location = new Point(padX + cardInnerW - S(112), y),
+                Size = new Size(S(112), S(27))
             };
             _testMeowBtn.Click += delegate
             {
@@ -841,7 +950,7 @@ namespace CatCursor
             };
             _settingsCard.Controls.Add(_soundToggle);
             _settingsCard.Controls.Add(_testMeowBtn);
-            y += S(34);
+            y += S(29);
 
             _volSlider = new ModernSlider
             {
@@ -850,7 +959,7 @@ namespace CatCursor
                 Maximum = 100,
                 Value = 55,
                 Location = new Point(padX - S(4), y),
-                Size = new Size(cardInnerW + S(8), S(28))
+                Size = new Size(cardInnerW + S(8), S(24))
             };
             _volSlider.ValueChanged += delegate(int val)
             {
@@ -859,14 +968,16 @@ namespace CatCursor
                 RaiseSettingsChanged();
             };
             _settingsCard.Controls.Add(_volSlider);
-            y += S(38);
+            y += S(31);
 
-            // 5. Preferences (sleek modern toggle switches)
-            _settingsCard.Controls.Add(MakeSectionTitle("外观与系统偏好", "", padX, y));
-            y += S(22);
+            // 5. Preferences (7 sleek compact toggle switches)
+            _settingsCard.Controls.Add(MakeSectionTitle("外观与陪伴偏好", "", padX, y));
+            y += S(20);
 
             int toggleW = cardInnerW + S(10);
-            int toggleH = S(26);
+            int toggleH = S(24);
+            _greetingsToggle = AddToggleRow(_settingsCard, "开启分时段问候与亲密度提醒", padX - S(6), y, toggleW, toggleH, delegate(bool v) { _settings.EnableCompanionGreetings = v; RaiseSettingsChanged(); });
+            y += toggleH;
             _typingDeskToggle = AddToggleRow(_settingsCard, "打字时弹出电脑办公桌同步敲键盘", padX - S(6), y, toggleW, toggleH, delegate(bool v) { _settings.EnableTypingDesk = v; RaiseSettingsChanged(); });
             y += toggleH;
             _outlineToggle = AddToggleRow(_settingsCard, "白色贴纸描边", padX - S(6), y, toggleW, toggleH, delegate(bool v) { _settings.ShowStickerOutline = v; RaiseSettingsChanged(); });
@@ -883,42 +994,29 @@ namespace CatCursor
                 StartupRegistryHelper.SetAutoStart(v);
                 RaiseSettingsChanged();
             });
-            y += toggleH + S(10);
-
-            // Hotkey hint
-            Label hk = new Label
-            {
-                Text = "Ctrl+Alt+P 暂停/恢复 · Ctrl+Alt+M 喵一声 · 轻晃呼噜 · 猛晃晕倒",
-                Font = UiTheme.MakeFont(11f, _dpi, FontStyle.Regular),
-                ForeColor = UiTheme.Subtle,
-                BackColor = Color.Transparent,
-                Location = new Point(padX, y),
-                Size = new Size(cardInnerW, S(20))
-            };
-            _settingsCard.Controls.Add(hk);
-            y += S(26);
+            y += toggleH + S(8);
 
             // Bottom action pills
             int halfBtnW = (cardInnerW - S(12)) / 2;
             _quitBtn = new ModernPillButton
             {
                 DpiScale = _dpi,
-                FontPx = 12f,
+                FontPx = 11.8f,
                 Variant = PillStyle.DangerGhost,
                 Text = "退出并恢复指针",
                 Location = new Point(padX, y),
-                Size = new Size(halfBtnW, S(36))
+                Size = new Size(halfBtnW, S(34))
             };
             _quitBtn.Click += delegate { if (QuitRequested != null) QuitRequested(); };
 
             _hideTrayBtn = new ModernPillButton
             {
                 DpiScale = _dpi,
-                FontPx = 12f,
+                FontPx = 11.8f,
                 Variant = PillStyle.Dark,
                 Text = "最小化到托盘运行",
                 Location = new Point(padX + halfBtnW + S(12), y),
-                Size = new Size(halfBtnW, S(36))
+                Size = new Size(halfBtnW, S(34))
             };
             _hideTrayBtn.Click += delegate { Hide(); };
 
@@ -1066,11 +1164,13 @@ namespace CatCursor
             _activeTab = tab;
             _navTabs.SelectedIndex = tab;
             _homePage.Visible = (tab == 0);
-            _playPage.Visible = (tab == 1);
-            _sheetPage.Visible = (tab == 2);
+            _carePage.Visible = (tab == 1);
+            _playPage.Visible = (tab == 2);
+            _sheetPage.Visible = (tab == 3);
 
-            if (tab == 1) _playPage.SyncSettings();
-            if (tab == 2) _sheetPage.SyncSettings();
+            if (tab == 1) _carePage.SyncSettings();
+            if (tab == 2) _playPage.SyncSettings();
+            if (tab == 3) _sheetPage.SyncSettings();
             PerformResponsiveLayout();
         }
 
@@ -1111,6 +1211,12 @@ namespace CatCursor
                 _volSlider.Value = Math.Max(0, Math.Min(100, _settings.Volume));
                 _volValLabel.Text = _settings.Volume + "%";
 
+                if (_ownerBox != null && _ownerBox.Text != _settings.OwnerName)
+                {
+                    _ownerBox.Text = _settings.OwnerName;
+                }
+
+                _greetingsToggle.Checked = _settings.EnableCompanionGreetings;
                 _typingDeskToggle.Checked = _settings.EnableTypingDesk;
                 _outlineToggle.Checked = _settings.ShowStickerOutline;
                 _shadowToggle.Checked = _settings.ShowShadow;
@@ -1119,6 +1225,7 @@ namespace CatCursor
                 _autoStartToggle.Checked = _settings.StartWithWindows;
 
                 _heroCanvas.SyncSettings();
+                _carePage.SyncSettings();
                 _playPage.SyncSettings();
                 _sheetPage.SyncSettings();
             }
